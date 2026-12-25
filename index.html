@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#f7f4ee" />
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <title>Private Family Archive</title>
+    <style>
+      :root {
+        --paper: #f7f4ee;
+        --card: #fcfaf6;
+        --ink: #24211c;
+        --soft: #5c564c;
+        --faint: #8b8478;
+        --rule: rgba(36, 33, 28, 0.14);
+        --accent: #5f4e36;
+        --error: #8c2d2d;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        min-height: 100%;
+        background: var(--paper);
+        color: var(--ink);
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .card {
+        width: 100%;
+        max-width: 390px;
+        background: var(--card);
+        border: 1px solid var(--rule);
+        border-radius: 16px;
+        padding: 32px 26px;
+        box-shadow: 0 8px 30px rgba(28, 24, 18, 0.08);
+      }
+      .eyebrow {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.1em;
+        color: var(--faint);
+        font-weight: 600;
+        margin-bottom: 8px;
+      }
+      h1 {
+        font-family: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+        font-size: 26px;
+        font-weight: 600;
+        margin: 0 0 8px;
+        letter-spacing: -0.01em;
+      }
+      p {
+        margin: 0 0 22px;
+        font-size: 14px;
+        line-height: 1.5;
+        color: var(--soft);
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--soft);
+        margin-bottom: 6px;
+      }
+      input[type="password"] {
+        width: 100%;
+        font-size: 16px;
+        padding: 12px 14px;
+        border: 1px solid var(--rule);
+        border-radius: 10px;
+        background: #fff;
+        color: var(--ink);
+        outline: none;
+        margin-bottom: 14px;
+      }
+      input[type="password"]:focus {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px rgba(95, 78, 54, 0.12);
+      }
+      button {
+        width: 100%;
+        font-size: 15px;
+        font-weight: 600;
+        padding: 12px 16px;
+        border: 0;
+        border-radius: 10px;
+        background: var(--ink);
+        color: var(--paper);
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      .status {
+        margin-top: 14px;
+        font-size: 13px;
+        color: var(--soft);
+        min-height: 18px;
+        text-align: center;
+      }
+      .status.err { color: var(--error); }
+      .bar-wrap {
+        margin-top: 10px;
+        height: 4px;
+        width: 100%;
+        border-radius: 999px;
+        background: rgba(36, 33, 28, 0.08);
+        overflow: hidden;
+        display: none;
+      }
+      .bar {
+        height: 100%;
+        width: 0%;
+        background: var(--accent);
+        transition: width 0.15s ease;
+      }
+      .foot {
+        margin-top: 20px;
+        padding-top: 14px;
+        border-top: 1px solid var(--rule);
+        font-size: 11.5px;
+        color: var(--faint);
+        text-align: center;
+        line-height: 1.4;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="eyebrow">Private Archive</div>
+      <h1>Enter Password</h1>
+      <p>This family history archive is encrypted in your browser with AES-256-GCM. Nothing is readable without the password.</p>
+      <form id="unlockForm" autocomplete="on">
+        <label for="pw">Password</label>
+        <input id="pw" name="password" type="password" autocomplete="current-password" placeholder="Enter archive password" required autofocus />
+        <button id="btn" type="submit">Unlock Archive</button>
+      </form>
+      <div id="barWrap" class="bar-wrap"><div id="bar" class="bar"></div></div>
+      <div id="status" class="status" role="status" aria-live="polite"></div>
+      <div class="foot">Decrypted locally on your device.</div>
+    </main>
+    <script>
+      (function () {
+        var ITERATIONS = 600000;
+        var SALT_LEN = 16;
+        var IV_LEN = 12;
+        var cachedBytes = null;
+
+        var form = document.getElementById('unlockForm');
+        var pwInput = document.getElementById('pw');
+        var btn = document.getElementById('btn');
+        var status = document.getElementById('status');
+        var barWrap = document.getElementById('barWrap');
+        var bar = document.getElementById('bar');
+
+        function setStatus(msg, isErr) {
+          status.textContent = msg;
+          status.className = isErr ? 'status err' : 'status';
+        }
+
+        async function fetchPayload() {
+          if (cachedBytes) return cachedBytes;
+          barWrap.style.display = 'block';
+          bar.style.width = '5%';
+          setStatus('Downloading encrypted archive…', false);
+
+          var res = await fetch('./payload.bin', { cache: 'force-cache' });
+          if (!res.ok) throw new Error('Could not download archive (HTTP ' + res.status + ').');
+
+          var total = parseInt(res.headers.get('Content-Length') || '0', 10);
+          if (res.body && res.body.getReader) {
+            var reader = res.body.getReader();
+            var chunks = [];
+            var received = 0;
+            while (true) {
+              var step = await reader.read();
+              if (step.done) break;
+              chunks.push(step.value);
+              received += step.value.byteLength;
+              if (total > 0) {
+                var pct = Math.min(98, Math.round((received / total) * 100));
+                bar.style.width = pct + '%';
+                setStatus('Downloading archive… ' + (received / 1048576).toFixed(1) + ' MB', false);
+              }
+            }
+            var out = new Uint8Array(received);
+            var offset = 0;
+            for (var i = 0; i < chunks.length; i++) {
+              out.set(chunks[i], offset);
+              offset += chunks[i].byteLength;
+            }
+            cachedBytes = out;
+          } else {
+            cachedBytes = new Uint8Array(await res.arrayBuffer());
+          }
+          bar.style.width = '100%';
+          return cachedBytes;
+        }
+
+        form.addEventListener('submit', async function (e) {
+          e.preventDefault();
+          var pw = pwInput.value;
+          if (!pw) return;
+          if (!window.crypto || !window.crypto.subtle) {
+            setStatus('Your browser does not support Web Crypto (use HTTPS in Safari/Chrome).', true);
+            return;
+          }
+
+          btn.disabled = true;
+          try {
+            var bytes = await fetchPayload();
+            setStatus('Decrypting locally…', false);
+
+            var salt = bytes.subarray(0, SALT_LEN);
+            var iv = bytes.subarray(SALT_LEN, SALT_LEN + IV_LEN);
+            var data = bytes.subarray(SALT_LEN + IV_LEN);
+
+            var enc = new TextEncoder();
+            var baseKey = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
+            var aesKey = await crypto.subtle.deriveKey(
+              { name: 'PBKDF2', salt: salt, iterations: ITERATIONS, hash: 'SHA-256' },
+              baseKey,
+              { name: 'AES-GCM', length: 256 },
+              false,
+              ['decrypt']
+            );
+            var plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, aesKey, data);
+            var html = new TextDecoder('utf-8').decode(plainBuf);
+
+            setStatus('Opening archive…', false);
+            document.open('text/html', 'replace');
+            document.write(html);
+            document.close();
+          } catch (err) {
+            btn.disabled = false;
+            barWrap.style.display = 'none';
+            if (err && err.name === 'OperationError') {
+              setStatus('Incorrect password — please try again.', true);
+              pwInput.select();
+            } else {
+              setStatus(err && err.message ? err.message : 'Unable to unlock archive.', true);
+            }
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>
