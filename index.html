@@ -216,7 +216,7 @@
           bar.style.width = '5%';
           setStatus('Downloading encrypted archive…', false);
 
-          var res = await fetch('./payload.bin', { cache: 'force-cache' });
+          var res = await fetch('./payload.bin', { cache: 'no-cache' });
           if (!res.ok) throw new Error('Could not download archive (HTTP ' + res.status + ').');
 
           var total = parseInt(res.headers.get('Content-Length') || '0', 10);
