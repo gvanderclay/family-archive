@@ -86,6 +86,23 @@
         border-color: var(--accent);
         box-shadow: 0 0 0 3px rgba(95, 78, 54, 0.12);
       }
+      .remember {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: -2px 0 16px;
+        font-size: 13px;
+        color: var(--soft);
+        cursor: pointer;
+        user-select: none;
+      }
+      .remember input[type="checkbox"] {
+        width: 16px;
+        height: 16px;
+        margin: 0;
+        accent-color: var(--accent);
+        cursor: pointer;
+      }
       button {
         width: 100%;
         font-size: 15px;
@@ -144,6 +161,10 @@
       <form id="unlockForm" autocomplete="on">
         <label for="pw">Password</label>
         <input id="pw" name="password" type="password" autocomplete="current-password" placeholder="Enter archive password" required autofocus />
+        <label class="remember" for="remember">
+          <input id="remember" type="checkbox" checked />
+          <span>Remember on this device for 30 days</span>
+        </label>
         <button id="btn" type="submit">Unlock Archive</button>
       </form>
       <div id="barWrap" class="bar-wrap"><div id="bar" class="bar"></div></div>
@@ -155,10 +176,13 @@
         var ITERATIONS = 600000;
         var SALT_LEN = 16;
         var IV_LEN = 12;
+        var STORAGE_KEY = 'vc_archive_session_v1';
+        var REMEMBER_MS = 30 * 24 * 60 * 60 * 1000;
         var cachedBytes = null;
 
         var form = document.getElementById('unlockForm');
         var pwInput = document.getElementById('pw');
+        var rememberInput = document.getElementById('remember');
         var btn = document.getElementById('btn');
         var status = document.getElementById('status');
         var barWrap = document.getElementById('barWrap');
@@ -167,6 +191,23 @@
         function setStatus(msg, isErr) {
           status.textContent = msg;
           status.className = isErr ? 'status err' : 'status';
+        }
+
+        function bytesToB64(u8) {
+          var s = '';
+          for (var i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]);
+          return btoa(s);
+        }
+
+        function clearSavedSession() {
+          try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+        }
+
+        function openHtml(html) {
+          setStatus('Opening archive…', false);
+          document.open('text/html', 'replace');
+          document.write(html);
+          document.close();
         }
 
         async function fetchPayload() {
@@ -225,6 +266,7 @@
             var salt = bytes.subarray(0, SALT_LEN);
             var iv = bytes.subarray(SALT_LEN, SALT_LEN + IV_LEN);
             var data = bytes.subarray(SALT_LEN + IV_LEN);
+            var shouldRemember = Boolean(rememberInput && rememberInput.checked);
 
             var enc = new TextEncoder();
             var baseKey = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
@@ -232,16 +274,26 @@
               { name: 'PBKDF2', salt: salt, iterations: ITERATIONS, hash: 'SHA-256' },
               baseKey,
               { name: 'AES-GCM', length: 256 },
-              false,
+              shouldRemember,
               ['decrypt']
             );
             var plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, aesKey, data);
             var html = new TextDecoder('utf-8').decode(plainBuf);
 
-            setStatus('Opening archive…', false);
-            document.open('text/html', 'replace');
-            document.write(html);
-            document.close();
+            if (shouldRemember) {
+              try {
+                var jwk = await crypto.subtle.exportKey('jwk', aesKey);
+                localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                  jwk: jwk,
+                  salt: bytesToB64(salt),
+                  expiresAt: Date.now() + REMEMBER_MS,
+                }));
+              } catch (_) {}
+            } else {
+              clearSavedSession();
+            }
+
+            openHtml(html);
           } catch (err) {
             btn.disabled = false;
             barWrap.style.display = 'none';
@@ -253,6 +305,54 @@
             }
           }
         });
+
+        // Auto-unlock if a valid 30-day device key is stored (use ?reset=1 to clear).
+        (async function tryAutoUnlock() {
+          if (location.search.indexOf('reset=1') !== -1) {
+            clearSavedSession();
+            try { history.replaceState(null, '', location.pathname + location.hash); } catch (_) {}
+            return;
+          }
+          if (!window.crypto || !window.crypto.subtle) return;
+          var savedRaw = null;
+          try { savedRaw = localStorage.getItem(STORAGE_KEY); } catch (_) {}
+          if (!savedRaw) return;
+          var saved = null;
+          try { saved = JSON.parse(savedRaw); } catch (_) { clearSavedSession(); return; }
+          if (!saved || !saved.jwk || !saved.salt || !saved.expiresAt || Date.now() > saved.expiresAt) {
+            clearSavedSession();
+            return;
+          }
+          btn.disabled = true;
+          try {
+            var bytes = await fetchPayload();
+            var salt = bytes.subarray(0, SALT_LEN);
+            if (bytesToB64(salt) !== saved.salt) {
+              clearSavedSession();
+              btn.disabled = false;
+              barWrap.style.display = 'none';
+              setStatus('Archive was updated — please re-enter the password.', false);
+              return;
+            }
+            setStatus('Unlocking remembered session…', false);
+            var iv = bytes.subarray(SALT_LEN, SALT_LEN + IV_LEN);
+            var data = bytes.subarray(SALT_LEN + IV_LEN);
+            var aesKey = await crypto.subtle.importKey(
+              'jwk',
+              saved.jwk,
+              { name: 'AES-GCM', length: 256 },
+              false,
+              ['decrypt']
+            );
+            var plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, aesKey, data);
+            openHtml(new TextDecoder('utf-8').decode(plainBuf));
+          } catch (_) {
+            clearSavedSession();
+            btn.disabled = false;
+            barWrap.style.display = 'none';
+            setStatus('', false);
+          }
+        })();
       })();
     </script>
   </body>
